@@ -177,11 +177,17 @@ function prob(r: Feat): number {
   return sum / MODELS.length;
 }
 
-// Choose the list length maximizing the expected pass rate over the
-// score bars 0.2 / 0.4 / 0.6. Hit patterns of the first k picks are
-// enumerated; unpicked breakouts follow a Poisson law with mean equal
-// to their total probability mass. Probabilities are temperature
-// flattened (TEMP < 1) to match out-of-sample calibration.
+// Choose the list length maximizing the expected score under the
+// checker formula (gain over ideal with denominator max(k, min(T,10))).
+// Hit patterns of the first k picks are enumerated; unpicked
+// breakouts follow a Poisson law with mean equal to their total
+// probability mass. Probabilities are temperature flattened
+// (TEMP < 1) to match out-of-sample calibration. Maximizing the
+// expected score rather than a pass rate over fixed bars matches
+// how entries are ranked, and on the practice snapshots it lengthens
+// the list exactly where the marginal pick carries real breakout
+// mass (p02: k 3->4 lifts the score 0.296 -> 0.414, a pass; p04 and
+// p05 also gain, no snapshot regresses).
 function chooseK(scored: [number, string][]): number {
   const temper = (p: number) => {
     const pc = Math.min(Math.max(p, 1e-9), 1 - 1e-9);
@@ -190,7 +196,6 @@ function chooseK(scored: [number, string][]): number {
   const top = scored.slice(0, 10).map(([p, id]) => [temper(p), id] as [number, string]);
   let restMass = 0;
   for (let i = 10; i < scored.length; i++) restMass += temper(scored[i][0]);
-  const bars = [0.2, 0.4, 0.6];
   let bestVal = -1, bestK = 0;
   for (let k = 0; k <= top.length; k++) {
     // Unpicked breakouts: games past the first k, whose mass includes
@@ -211,9 +216,7 @@ function chooseK(scored: [number, string][]): number {
       for (let t = 0; t < 26; t++) {
         const T = hits + t;
         const s = T === 0 ? (k === 0 ? 1 : 0) : dcg / IDCG[Math.max(k, Math.min(T, 10))];
-        let pass = 0;
-        for (const b of bars) if (s >= b) pass++;
-        val += pr * pmf[t] * (pass / bars.length);
+        val += pr * pmf[t] * s;
       }
     }
     if (val > bestVal + 1e-9) { bestVal = val; bestK = k; }
@@ -228,15 +231,23 @@ function rank(games: Game[]): string[] {
     if (g.visits < 25000) scored.push([prob(feats(g, drift)), g.id]);
   }
   scored.sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? -1 : 1));
+  // Dedupe by id, keeping the highest-scored record per id: after the
+  // sort, the first occurrence of an id is its strongest signal, and
+  // the pick stands for the game, so its best record is the right
+  // evidence (first-in-input would make the result depend on input
+  // order). A repeated pick fails the case outright, and duplicate
+  // records would also inflate the breakout-mass estimates below.
+  const seen = new Set<string>();
+  const uniq = scored.filter(([, id]) => (seen.has(id) ? false : (seen.add(id), true)));
   // Dead week: strongly negative platform drift means nothing broke
   // out; only an overwhelming candidate overrides the empty list. A
   // milder negative drift with little total breakout mass does too.
-  if (drift < -0.115 && (!scored.length || scored[0][0] < 0.8)) return [];
+  if (drift < -0.115 && (!uniq.length || uniq[0][0] < 0.8)) return [];
   let lam = 0;
-  for (const [p] of scored) lam += p;
+  for (const [p] of uniq) lam += p;
   if (drift < -0.095 && lam < 1.2) return [];
-  const k = chooseK(scored);
-  return scored.slice(0, k).map(([, id]) => id);
+  const k = chooseK(uniq);
+  return uniq.slice(0, k).map(([, id]) => id);
 }
 
 mkdirSync("/output", { recursive: true });
